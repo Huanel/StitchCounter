@@ -52,11 +52,9 @@ struct ProjectDetailView: View {
 
                 if let project = store.project(id: projectID) {
                     // En la barra y no al lado del nombre: ahí le comía el
-                    // ancho y cortaba los nombres largos.
-                    if project.viewMode == .complete {
-                        FavoriteButton(isFavorite: project.isFavorite) {
-                            store.toggleFavorite(for: projectID)
-                        }
+                    // ancho y cortaba los nombres largos. Va en las dos vistas.
+                    FavoriteButton(isFavorite: project.isFavorite) {
+                        store.toggleFavorite(for: projectID)
                     }
 
                     ViewModeMenu(selection: project.viewMode) { viewMode in
