@@ -4,6 +4,8 @@ struct ProjectListView: View {
     @EnvironmentObject private var store: ProjectStore
     @State private var path: [StitchProject.ID] = []
     @State private var projectPendingDeletion: StitchProject?
+    /// `nil` muestra todos.
+    @State private var statusFilter: StitchProject.Status?
 
     /// En iPhone el alto compacto significa apaisado.
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -111,18 +113,53 @@ struct ProjectListView: View {
         }
     }
 
+    /// El filtro solo aparece cuando hay algo para filtrar: mientras todos los
+    /// proyectos estén en progreso, la lista se ve como siempre. Si ya hay un
+    /// filtro elegido se queda, para que no desaparezca bajo el dedo.
+    private var showsStatusFilter: Bool {
+        statusFilter != nil || store.projects.contains { $0.status != .inProgress }
+    }
+
+    /// Los favoritos primero; dentro de cada grupo, el orden de siempre.
+    private var visibleProjects: [StitchProject] {
+        let filtered = store.projects.filter { project in
+            statusFilter.map { project.status == $0 } ?? true
+        }
+        return filtered.filter(\.isFavorite) + filtered.filter { !$0.isFavorite }
+    }
+
+    @ViewBuilder
     private var projectList: some View {
-        LazyVStack(spacing: 14) {
-            ForEach(store.projects) { project in
-                ProjectRow(
-                    project: project,
-                    deleteAction: {
-                        projectPendingDeletion = project
+        VStack(spacing: 14) {
+            if showsStatusFilter {
+                StatusFilter(selection: $statusFilter)
+            }
+
+            if visibleProjects.isEmpty {
+                Text("No hay proyectos en este estado")
+                    .font(.system(size: 17, weight: .medium, design: .rounded))
+                    .foregroundColor(StitchColors.secondaryText)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 28)
+            } else {
+                LazyVStack(spacing: 14) {
+                    ForEach(visibleProjects) { project in
+                        ProjectRow(
+                            project: project,
+                            favoriteAction: {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    store.toggleFavorite(for: project.id)
+                                }
+                            },
+                            deleteAction: {
+                                projectPendingDeletion = project
+                            }
+                        )
                     }
-                )
+                }
+                .padding(.vertical, 2)
             }
         }
-        .padding(.vertical, 2)
     }
 
     private var emptyState: some View {
@@ -150,8 +187,50 @@ struct ProjectListView: View {
     }
 }
 
+private struct StatusFilter: View {
+    @Binding var selection: StitchProject.Status?
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                chip("Todos", isSelected: selection == nil) {
+                    selection = nil
+                }
+
+                ForEach(StitchProject.Status.allCases) { status in
+                    chip(status.label, isSelected: selection == status) {
+                        selection = status
+                    }
+                }
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    private func chip(
+        _ title: String,
+        isSelected: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.2), action)
+        } label: {
+            Text(title)
+                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                .padding(.horizontal, 11)
+                .padding(.vertical, 8)
+                .background(isSelected ? StitchColors.dustyRose : StitchColors.card)
+                .foregroundColor(isSelected ? .white : StitchColors.text)
+                .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
 private struct ProjectRow: View {
     let project: StitchProject
+    let favoriteAction: () -> Void
     let deleteAction: () -> Void
 
     var body: some View {
@@ -159,10 +238,19 @@ private struct ProjectRow: View {
             NavigationLink(value: project.id) {
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(project.displayName)
-                            .font(.system(size: 20, weight: .semibold, design: .rounded))
-                            .foregroundColor(StitchColors.text)
-                            .lineLimit(2)
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            if project.isFavorite {
+                                Image(systemName: "star.fill")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundColor(StitchColors.terracotta)
+                                    .accessibilityLabel("Favorito")
+                            }
+
+                            Text(project.displayName)
+                                .font(.system(size: 20, weight: .semibold, design: .rounded))
+                                .foregroundColor(StitchColors.text)
+                                .lineLimit(2)
+                        }
 
                         HStack(spacing: 14) {
                             CounterSummaryLabel(
@@ -173,6 +261,29 @@ private struct ProjectRow: View {
                             CounterSummaryLabel(
                                 title: project.displayStitchCounterName,
                                 value: project.stitchCount
+                            )
+                        }
+
+                        // Lo de la vista completa aparece solo si se usó: un
+                        // proyecto en progreso y sin objetivo se ve como siempre.
+                        if project.status != .inProgress {
+                            Text(project.status.label)
+                                .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(StitchColors.lavender)
+                                .foregroundColor(StitchColors.text)
+                                .clipShape(Capsule())
+                        }
+
+                        if let progress = project.rowProgress {
+                            ProgressBar(
+                                fraction: progress,
+                                color: StitchColors.dustyRose,
+                                height: 6
+                            )
+                            .accessibilityLabel(
+                                "Progreso: \(Int((progress * 100).rounded())) %"
                             )
                         }
                     }
@@ -202,6 +313,25 @@ private struct ProjectRow: View {
         .background(StitchColors.card)
         .cornerRadius(24)
         .shadow(color: StitchColors.shadow, radius: 12, x: 0, y: 6)
+        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 24))
+        // Mantener apretado sirve para cualquier proyecto, esté en la vista
+        // simple o en la completa: favorito no depende de la vista.
+        .contextMenu {
+            Button(action: favoriteAction) {
+                Label(
+                    project.isFavorite ? "Quitar de favoritos" : "Marcar como favorito",
+                    systemImage: project.isFavorite ? "star.slash" : "star"
+                )
+            }
+
+            Button(role: .destructive, action: deleteAction) {
+                Label("Borrar", systemImage: "trash")
+            }
+        }
+        .accessibilityAction(
+            named: project.isFavorite ? "Quitar de favoritos" : "Marcar como favorito",
+            favoriteAction
+        )
     }
 }
 

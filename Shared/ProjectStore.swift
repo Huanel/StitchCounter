@@ -118,6 +118,11 @@ final class ProjectStore: ObservableObject {
         var restored = entry.projects
         for index in restored.indices {
             let existing = current[restored[index].id]
+            // La vista no entra en el deshacer: restaurar el proyecto no tiene
+            // que cambiarte de pantalla simple a completa ni al revés.
+            if let existing {
+                restored[index].viewMode = existing.viewMode
+            }
             if existing == nil || !existing!.hasSameContent(as: restored[index]) {
                 restored[index].updatedAt = now
             }
@@ -180,6 +185,39 @@ final class ProjectStore: ObservableObject {
         }
     }
 
+    func updateNotes(for id: StitchProject.ID, notes: String) {
+        updateProject(id: id) { project in
+            project.notes = notes
+        }
+    }
+
+    /// Cero o menos es lo mismo que sin objetivo.
+    func updateRowGoal(for id: StitchProject.ID, rowGoal: Int?) {
+        updateProject(id: id) { project in
+            project.rowGoal = rowGoal.flatMap { $0 > 0 ? $0 : nil }
+        }
+    }
+
+    func updateStatus(for id: StitchProject.ID, status: StitchProject.Status) {
+        updateProject(id: id) { project in
+            project.status = status
+        }
+    }
+
+    func toggleFavorite(for id: StitchProject.ID) {
+        updateProject(id: id) { project in
+            project.isFavorite.toggle()
+        }
+    }
+
+    /// Cambiar de vista no es una edición que se quiera deshacer: el botón
+    /// de deshacer tiene que seguir apuntando al último toque del contador.
+    func updateViewMode(for id: StitchProject.ID, viewMode: StitchProject.ViewMode) {
+        updateProject(id: id, recordUndo: false) { project in
+            project.viewMode = viewMode
+        }
+    }
+
     func adjustStitchCount(for id: StitchProject.ID, by amount: Int) {
         guard let project = project(id: id) else { return }
         updateStitchCount(for: id, stitchCount: project.stitchCount + amount)
@@ -196,6 +234,7 @@ final class ProjectStore: ObservableObject {
 
     private func updateProject(
         id: StitchProject.ID,
+        recordUndo: Bool = true,
         update: (inout StitchProject) -> Void
     ) {
         var updatedProjects = projects
@@ -208,7 +247,7 @@ final class ProjectStore: ObservableObject {
         guard updatedProjects[index] != before else { return }
 
         updatedProjects[index].updatedAt = Date()
-        setProjects(updatedProjects)
+        setProjects(updatedProjects, recordUndo: recordUndo)
     }
 
     private func setProjects(_ projects: [StitchProject], recordUndo: Bool = true) {

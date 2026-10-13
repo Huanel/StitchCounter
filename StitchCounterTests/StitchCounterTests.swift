@@ -324,4 +324,108 @@ final class StitchCounterTests: XCTestCase {
 
         XCTAssertTrue(store.projects.isEmpty, "no debe resucitar")
     }
+
+    // MARK: - Vista completa
+
+    func testOldProjectsOpenInTheSimpleViewWithNothingExtra() throws {
+        let id = UUID()
+        let legacyJSON = """
+        [{"id":"\(id.uuidString)","name":"Viejo","stitchCount":1,"rowCount":1}]
+        """
+        userDefaults.set(Data(legacyJSON.utf8), forKey: "stitchProjects")
+
+        let project = try XCTUnwrap(makeStore().project(id: id))
+
+        XCTAssertEqual(project.viewMode, .simple)
+        XCTAssertEqual(project.status, .inProgress)
+        XCTAssertFalse(project.isFavorite)
+        XCTAssertNil(project.rowGoal)
+        XCTAssertEqual(project.notes, "")
+    }
+
+    func testUnknownStatusFallsBackInsteadOfLosingTheLibrary() throws {
+        let id = UUID()
+        let futureJSON = """
+        [{"id":"\(id.uuidString)","name":"Del futuro","stitchCount":1,"rowCount":1,
+          "status":"paused","viewMode":"giant"}]
+        """
+        userDefaults.set(Data(futureJSON.utf8), forKey: "stitchProjects")
+
+        let project = try XCTUnwrap(makeStore().project(id: id))
+
+        XCTAssertEqual(project.status, .inProgress)
+        XCTAssertEqual(project.viewMode, .simple)
+    }
+
+    func testCompleteViewFieldsPersist() throws {
+        let store = makeStore()
+        let project = store.addProject(name: "Suéter")
+
+        store.updateViewMode(for: project.id, viewMode: .complete)
+        store.updateRowGoal(for: project.id, rowGoal: 120)
+        store.updateStatus(for: project.id, status: .finished)
+        store.updateNotes(for: project.id, notes: "Merino, aguja 4 mm")
+        store.toggleFavorite(for: project.id)
+
+        let reloaded = try XCTUnwrap(makeStore().project(id: project.id))
+
+        XCTAssertEqual(reloaded.viewMode, .complete)
+        XCTAssertEqual(reloaded.rowGoal, 120)
+        XCTAssertEqual(reloaded.status, .finished)
+        XCTAssertEqual(reloaded.notes, "Merino, aguja 4 mm")
+        XCTAssertTrue(reloaded.isFavorite)
+    }
+
+    func testGoingBackToSimpleKeepsTheCompleteViewData() throws {
+        let store = makeStore()
+        let project = store.addProject()
+        store.updateViewMode(for: project.id, viewMode: .complete)
+        store.updateRowGoal(for: project.id, rowGoal: 50)
+
+        store.updateViewMode(for: project.id, viewMode: .simple)
+
+        XCTAssertEqual(store.project(id: project.id)?.rowGoal, 50)
+    }
+
+    func testRowGoalOfZeroMeansNoGoal() throws {
+        let store = makeStore()
+        let project = store.addProject()
+
+        store.updateRowGoal(for: project.id, rowGoal: 0)
+
+        XCTAssertNil(store.project(id: project.id)?.rowGoal)
+        XCTAssertNil(store.project(id: project.id)?.rowProgress)
+    }
+
+    func testRowProgressStopsAtTheGoal() throws {
+        var project = StitchProject(name: "A", rowCount: 30, rowGoal: 120)
+        XCTAssertEqual(try XCTUnwrap(project.rowProgress), 0.25, accuracy: 0.0001)
+
+        project.rowCount = 150
+        XCTAssertEqual(project.rowProgress, 1)
+    }
+
+    func testSwitchingViewIsNotUndoneByTheUndoButton() throws {
+        let store = makeStore()
+        let project = store.addProject()
+        store.adjustRowCount(for: project.id, by: 1)
+
+        store.updateViewMode(for: project.id, viewMode: .complete)
+        store.undo()
+
+        let restored = try XCTUnwrap(store.project(id: project.id))
+        XCTAssertEqual(restored.rowCount, 0, "deshacer apunta al último toque del contador")
+        XCTAssertEqual(restored.viewMode, .complete, "y no te saca de la vista que elegiste")
+    }
+
+    func testNewFieldsCountAsContentForSync() throws {
+        let original = StitchProject(name: "A")
+        var favorite = original
+        favorite.isFavorite = true
+        var restamped = original
+        restamped.updatedAt = Date(timeIntervalSince1970: 0)
+
+        XCTAssertFalse(original.hasSameContent(as: favorite))
+        XCTAssertTrue(original.hasSameContent(as: restamped), "la fecha no es contenido")
+    }
 }

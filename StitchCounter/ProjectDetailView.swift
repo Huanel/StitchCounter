@@ -47,8 +47,33 @@ struct ProjectDetailView: View {
                 }
             }
 
-            ToolbarItem(placement: .navigationBarTrailing) {
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
                 UndoButton()
+
+                if let project = store.project(id: projectID) {
+                    // En la barra y no al lado del nombre: ahí le comía el
+                    // ancho y cortaba los nombres largos.
+                    if project.viewMode == .complete {
+                        FavoriteButton(isFavorite: project.isFavorite) {
+                            store.toggleFavorite(for: projectID)
+                        }
+                    }
+
+                    ViewModeMenu(selection: project.viewMode) { viewMode in
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            store.updateViewMode(for: projectID, viewMode: viewMode)
+                        }
+                    }
+                }
+            }
+
+            // El teclado numérico del objetivo no tiene tecla de enviar, y las
+            // notas usan el enter para saltar de línea: sin este botón no
+            // habría cómo cerrar el teclado sin scrollear.
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("Listo", action: dismissKeyboard)
+                    .font(.system(size: 17, weight: .semibold, design: .rounded))
             }
         }
         .alert(item: $resetTarget) { target in
@@ -68,6 +93,8 @@ struct ProjectDetailView: View {
     }
 
     private func counterContent(for project: StitchProject) -> some View {
+        let isComplete = project.viewMode == .complete
+
         // Apaisado pone los dos contadores lado a lado en vez de uno debajo del
         // otro: tejiendo querés los dos a mano sin scrollear.
         let counters = isLandscape
@@ -109,6 +136,7 @@ struct ProjectDetailView: View {
                         defaultTitle: StitchProject.defaultRowCounterName,
                         value: project.rowCount,
                         accentColor: StitchColors.dustyRose,
+                        goal: isComplete ? project.rowGoal : nil,
                         isCompact: isLandscape,
                         minusAction: {
                             withAnimation(.easeInOut(duration: 0.18)) {
@@ -148,6 +176,22 @@ struct ProjectDetailView: View {
                     )
                 }
                 .padding(.top, isLandscape ? 6 : 0)
+
+                // De costado la pantalla es para contar: el resto de la vista
+                // completa vuelve al girar el teléfono.
+                if isComplete && !isLandscape {
+                    ProjectDetailsCard(
+                        project: project,
+                        commitRowGoal: { store.updateRowGoal(for: projectID, rowGoal: $0) },
+                        selectStatus: { status in
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                store.updateStatus(for: projectID, status: status)
+                            }
+                        },
+                        commitNotes: { store.updateNotes(for: projectID, notes: $0) }
+                    )
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                }
             }
             .padding(.horizontal, isLandscape ? 16 : 22)
             .padding(.bottom, 16)
@@ -159,7 +203,17 @@ struct ProjectDetailView: View {
                 alignment: .top
             )
             }
+            .scrollDismissesKeyboard(.interactively)
         }
+    }
+
+    private func dismissKeyboard() {
+        UIApplication.shared.sendAction(
+            #selector(UIResponder.resignFirstResponder),
+            to: nil,
+            from: nil,
+            for: nil
+        )
     }
 
     private var missingProjectView: some View {
@@ -255,14 +309,18 @@ private struct EditableName: View {
     let placeholder: String
     let value: String
     let autocapitalization: TextInputAutocapitalization
+    /// Vertical deja que el texto crezca en varias líneas, para las notas.
+    var axis: Axis = .horizontal
+    var keyboardType: UIKeyboardType = .default
     let commit: (String) -> Void
 
     @State private var draft: String = ""
     @FocusState private var isEditing: Bool
 
     var body: some View {
-        TextField(placeholder, text: $draft)
+        TextField(placeholder, text: $draft, axis: axis)
             .textInputAutocapitalization(autocapitalization)
+            .keyboardType(keyboardType)
             .submitLabel(.done)
             .focused($isEditing)
             .onAppear { draft = value }
@@ -292,6 +350,9 @@ struct CounterCard: View {
     let defaultTitle: String
     let value: Int
     let accentColor: Color
+    /// Objetivo a mostrar como barra de progreso. `nil` deja la tarjeta como
+    /// en la vista simple.
+    var goal: Int? = nil
     /// Apaisado: la tarjeta comparte el ancho con la otra y hay menos alto, así
     /// que encoge el número y los botones en vez de recortarse.
     var isCompact: Bool = false
@@ -325,6 +386,11 @@ struct CounterCard: View {
                 .id(value)
                 .transition(.scale.combined(with: .opacity))
                 .accessibilityLabel("\(displayTitle): \(value)")
+
+            if let goal, goal > 0 {
+                GoalProgress(value: value, goal: goal, accentColor: accentColor)
+                    .transition(.opacity)
+            }
 
             HStack(spacing: isCompact ? 16 : 22) {
                 RoundCounterButton(
@@ -366,6 +432,206 @@ struct CounterCard: View {
         .background(StitchColors.card)
         .cornerRadius(28)
         .shadow(color: StitchColors.shadow, radius: 12, x: 0, y: 6)
+    }
+}
+
+/// Elige entre la vista simple y la completa, como el selector de la
+/// calculadora. El ícono muestra la vista actual.
+struct ViewModeMenu: View {
+    let selection: StitchProject.ViewMode
+    let select: (StitchProject.ViewMode) -> Void
+
+    var body: some View {
+        Menu {
+            Picker("Vista", selection: Binding(get: { selection }, set: select)) {
+                ForEach(StitchProject.ViewMode.allCases) { viewMode in
+                    Label(viewMode.label, systemImage: viewMode.symbolName)
+                        .tag(viewMode)
+                }
+            }
+        } label: {
+            Label("Vista", systemImage: selection.symbolName)
+        }
+        .accessibilityLabel("Vista \(selection.label.lowercased())")
+        .accessibilityHint("Cambia entre la vista simple y la completa")
+    }
+}
+
+private extension StitchProject.ViewMode {
+    var symbolName: String {
+        switch self {
+        case .simple:
+            return "square.split.1x2"
+        case .complete:
+            return "list.bullet.rectangle"
+        }
+    }
+}
+
+struct FavoriteButton: View {
+    let isFavorite: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button {
+            Haptics.counted()
+            withAnimation(.easeInOut(duration: 0.18)) {
+                action()
+            }
+        } label: {
+            Image(systemName: isFavorite ? "star.fill" : "star")
+        }
+        .accessibilityLabel(isFavorite ? "Quitar de favoritos" : "Marcar como favorito")
+    }
+}
+
+/// Barra de progreso con las puntas redondeadas del resto de la app. La de
+/// sistema es finita y gris, y sobre el crema casi no se ve.
+struct ProgressBar: View {
+    let fraction: Double
+    let color: Color
+    var height: CGFloat = 10
+
+    var body: some View {
+        GeometryReader { proxy in
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(StitchColors.background)
+
+                Capsule()
+                    .fill(color)
+                    .frame(width: proxy.size.width * min(1, max(0, fraction)))
+            }
+        }
+        .frame(height: height)
+    }
+}
+
+private struct GoalProgress: View {
+    let value: Int
+    let goal: Int
+    let accentColor: Color
+
+    private var fraction: Double {
+        min(1, Double(value) / Double(goal))
+    }
+
+    private var summary: String {
+        if value >= goal {
+            return "¡Objetivo cumplido! \(value) de \(goal)"
+        }
+        return "\(value) de \(goal) · \(Int((fraction * 100).rounded())) %"
+    }
+
+    var body: some View {
+        VStack(spacing: 6) {
+            ProgressBar(fraction: fraction, color: accentColor)
+
+            Text(summary)
+                .font(.system(size: 14, weight: .medium, design: .rounded))
+                .foregroundColor(StitchColors.secondaryText)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .padding(.horizontal, 8)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(summary)
+    }
+}
+
+/// Lo que la vista completa agrega debajo de los contadores.
+private struct ProjectDetailsCard: View {
+    let project: StitchProject
+    let commitRowGoal: (Int?) -> Void
+    let selectStatus: (StitchProject.Status) -> Void
+    let commitNotes: (String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            section("Objetivo de \(project.displayRowCounterName.lowercased())") {
+                HStack(spacing: 10) {
+                    EditableName(
+                        placeholder: "Sin objetivo",
+                        value: project.rowGoal.map(String.init) ?? "",
+                        autocapitalization: .never,
+                        keyboardType: .numberPad,
+                        // Vacío, cero o algo que no es un número: sin objetivo.
+                        commit: { commitRowGoal(Int($0.filter(\.isNumber))) }
+                    )
+                    .font(.system(size: 20, weight: .semibold, design: .rounded))
+                    .foregroundColor(StitchColors.text)
+                    .accessibilityLabel("Objetivo de \(project.displayRowCounterName.lowercased())")
+
+                    if project.rowGoal != nil {
+                        Button {
+                            commitRowGoal(nil)
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 20))
+                                .foregroundColor(StitchColors.secondaryText)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Quitar objetivo")
+                    }
+                }
+                .fieldBackground()
+            }
+
+            section("Estado") {
+                Picker(
+                    "Estado",
+                    selection: Binding(get: { project.status }, set: selectStatus)
+                ) {
+                    ForEach(StitchProject.Status.allCases) { status in
+                        Text(status.label).tag(status)
+                    }
+                }
+                .pickerStyle(.segmented)
+            }
+
+            section("Notas") {
+                EditableName(
+                    placeholder: "Lana, aguja, patrón…",
+                    value: project.notes,
+                    autocapitalization: .sentences,
+                    axis: .vertical,
+                    commit: commitNotes
+                )
+                .lineLimit(3...10)
+                .font(.system(size: 17, weight: .regular, design: .rounded))
+                .foregroundColor(StitchColors.text)
+                .accessibilityLabel("Notas del proyecto")
+                .fieldBackground()
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 22)
+        .padding(.horizontal, 18)
+        .background(StitchColors.card)
+        .cornerRadius(28)
+        .shadow(color: StitchColors.shadow, radius: 12, x: 0, y: 6)
+    }
+
+    private func section<Content: View>(
+        _ title: String,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.system(size: 15, weight: .semibold, design: .rounded))
+                .foregroundColor(StitchColors.secondaryText)
+
+            content()
+        }
+    }
+}
+
+private extension View {
+    func fieldBackground() -> some View {
+        padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .background(StitchColors.background)
+            .cornerRadius(16)
     }
 }
 
