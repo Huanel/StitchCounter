@@ -14,3 +14,12 @@ struct StitchColors {
     static let softTerracotta = Color(red: 0.92, green: 0.73, blue: 0.66)
     static let shadow = Color(red: 0.42, green: 0.29, blue: 0.24).opacity(0.12)
 }
+
+extension StitchColors {
+    /// Color del botón de sumar de cada contador extra. Rota por la paleta
+    /// para que dos contadores seguidos no se confundan.
+    static func extraCounterAccent(at index: Int) -> Color {
+        let palette = [terracotta, dustyRose, sage]
+        return palette[index % palette.count]
+    }
+}

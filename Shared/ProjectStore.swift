@@ -120,8 +120,10 @@ final class ProjectStore: ObservableObject {
             let existing = current[restored[index].id]
             // La vista no entra en el deshacer: restaurar el proyecto no tiene
             // que cambiarte de pantalla simple a completa ni al revés.
+            // Lo mismo con dónde va la tarjeta de progreso.
             if let existing {
                 restored[index].viewMode = existing.viewMode
+                restored[index].progressPlacement = existing.progressPlacement
             }
             if existing == nil || !existing!.hasSameContent(as: restored[index]) {
                 restored[index].updatedAt = now
@@ -215,6 +217,84 @@ final class ProjectStore: ObservableObject {
     func updateViewMode(for id: StitchProject.ID, viewMode: StitchProject.ViewMode) {
         updateProject(id: id, recordUndo: false) { project in
             project.viewMode = viewMode
+        }
+    }
+
+    /// Igual que la vista: mover la tarjeta es acomodar la pantalla, no una
+    /// edición que el deshacer tenga que revertir.
+    func updateProgressPlacement(
+        for id: StitchProject.ID,
+        placement: StitchProject.ProgressPlacement
+    ) {
+        updateProject(id: id, recordUndo: false) { project in
+            project.progressPlacement = placement
+        }
+    }
+
+    // MARK: - Contadores extra
+
+    /// Suma un contador al final. No hace nada si el proyecto ya llegó al tope.
+    @discardableResult
+    func addExtraCounter(for id: StitchProject.ID) -> ExtraCounter? {
+        guard let project = project(id: id), project.canAddExtraCounter else {
+            return nil
+        }
+
+        let counter = ExtraCounter(
+            name: "\(ExtraCounter.defaultName) \(project.extraCounters.count + 1)"
+        )
+        updateProject(id: id) { project in
+            project.extraCounters.append(counter)
+        }
+        return counter
+    }
+
+    func removeExtraCounter(for id: StitchProject.ID, counterID: ExtraCounter.ID) {
+        updateProject(id: id) { project in
+            project.extraCounters.removeAll { $0.id == counterID }
+        }
+    }
+
+    func updateExtraCounterName(
+        for id: StitchProject.ID,
+        counterID: ExtraCounter.ID,
+        name: String
+    ) {
+        updateExtraCounter(for: id, counterID: counterID) { counter in
+            counter.name = name
+        }
+    }
+
+    func updateExtraCounterCount(
+        for id: StitchProject.ID,
+        counterID: ExtraCounter.ID,
+        count: Int
+    ) {
+        updateExtraCounter(for: id, counterID: counterID) { counter in
+            counter.count = max(0, count)
+        }
+    }
+
+    func adjustExtraCounter(
+        for id: StitchProject.ID,
+        counterID: ExtraCounter.ID,
+        by amount: Int
+    ) {
+        updateExtraCounter(for: id, counterID: counterID) { counter in
+            counter.count = max(0, counter.count + amount)
+        }
+    }
+
+    private func updateExtraCounter(
+        for id: StitchProject.ID,
+        counterID: ExtraCounter.ID,
+        update: (inout ExtraCounter) -> Void
+    ) {
+        updateProject(id: id) { project in
+            guard let index = project.extraCounters.firstIndex(where: { $0.id == counterID }) else {
+                return
+            }
+            update(&project.extraCounters[index])
         }
     }
 

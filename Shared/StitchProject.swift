@@ -1,8 +1,33 @@
 import Foundation
 
+/// Un contador que se suma a Vueltas y Puntos, para lo que el proyecto pida:
+/// aumentos, repeticiones del patrón, cambios de color…
+struct ExtraCounter: Identifiable, Codable, Equatable {
+    static let defaultName = "Contador"
+
+    let id: UUID
+    var name: String
+    var count: Int
+
+    init(id: UUID = UUID(), name: String = ExtraCounter.defaultName, count: Int = 0) {
+        self.id = id
+        self.name = name
+        self.count = count
+    }
+
+    var displayName: String {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmedName.isEmpty ? ExtraCounter.defaultName : trimmedName
+    }
+}
+
 struct StitchProject: Identifiable, Codable, Equatable {
     static let defaultRowCounterName = "Vueltas"
     static let defaultStitchCounterName = "Puntos"
+
+    /// Tope de contadores extra. Más que esto no entra cómodo en pantalla, y
+    /// en el reloj serían demasiadas páginas para pasar.
+    static let maxExtraCounters = 6
 
     /// En qué etapa está el proyecto. Sirve para filtrar la lista.
     enum Status: String, Codable, CaseIterable, Identifiable {
@@ -44,6 +69,27 @@ struct StitchProject: Identifiable, Codable, Equatable {
         }
     }
 
+    /// Dónde va la tarjeta del objetivo de vueltas: arriba o abajo de los
+    /// contadores, o escondida para quien no la usa.
+    enum ProgressPlacement: String, Codable, CaseIterable, Identifiable {
+        case top
+        case bottom
+        case hidden
+
+        var id: String { rawValue }
+
+        var label: String {
+            switch self {
+            case .top:
+                return "Arriba"
+            case .bottom:
+                return "Abajo"
+            case .hidden:
+                return "Oculto"
+            }
+        }
+    }
+
     let id: UUID
     var name: String
     var stitchCount: Int
@@ -56,6 +102,8 @@ struct StitchProject: Identifiable, Codable, Equatable {
     var status: Status
     var isFavorite: Bool
     var viewMode: ViewMode
+    var progressPlacement: ProgressPlacement
+    var extraCounters: [ExtraCounter]
 
     /// Momento de la última edición. Es lo que decide quién gana cuando el
     /// reloj y el teléfono editaron el mismo proyecto sin verse.
@@ -73,6 +121,8 @@ struct StitchProject: Identifiable, Codable, Equatable {
         case status
         case isFavorite
         case viewMode
+        case progressPlacement
+        case extraCounters
         case updatedAt
     }
 
@@ -88,6 +138,8 @@ struct StitchProject: Identifiable, Codable, Equatable {
         status: Status = .inProgress,
         isFavorite: Bool = false,
         viewMode: ViewMode = .simple,
+        progressPlacement: ProgressPlacement = .top,
+        extraCounters: [ExtraCounter] = [],
         updatedAt: Date = Date()
     ) {
         self.id = id
@@ -101,6 +153,8 @@ struct StitchProject: Identifiable, Codable, Equatable {
         self.status = status
         self.isFavorite = isFavorite
         self.viewMode = viewMode
+        self.progressPlacement = progressPlacement
+        self.extraCounters = extraCounters
         self.updatedAt = updatedAt
     }
 
@@ -131,6 +185,17 @@ struct StitchProject: Identifiable, Codable, Equatable {
         isFavorite = try container.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
         viewMode = (try? container.decodeIfPresent(ViewMode.self, forKey: .viewMode)) ?? .simple
 
+        // Los proyectos anteriores a la tarjeta de progreso la muestran arriba,
+        // y no tienen contadores extra.
+        progressPlacement = (try? container.decodeIfPresent(
+            ProgressPlacement.self,
+            forKey: .progressPlacement
+        )) ?? .top
+        extraCounters = (try? container.decodeIfPresent(
+            [ExtraCounter].self,
+            forKey: .extraCounters
+        )) ?? []
+
         // Los proyectos guardados antes de la sincronización no tienen fecha.
         // Se tratan como los más viejos posibles: la primera edición real,
         // venga de donde venga, los pisa.
@@ -151,6 +216,22 @@ struct StitchProject: Identifiable, Codable, Equatable {
     var rowProgress: Double? {
         guard let rowGoal, rowGoal > 0 else { return nil }
         return min(1, Double(rowCount) / Double(rowGoal))
+    }
+
+    /// Cuántas vueltas faltan para el objetivo, nunca menos de cero. `nil` si
+    /// el proyecto no tiene objetivo.
+    var rowsRemaining: Int? {
+        guard let rowGoal, rowGoal > 0 else { return nil }
+        return max(0, rowGoal - rowCount)
+    }
+
+    /// El porcentaje hecho, redondeado, para mostrar. `nil` sin objetivo.
+    var rowProgressPercent: Int? {
+        rowProgress.map { Int(($0 * 100).rounded(.down)) }
+    }
+
+    var canAddExtraCounter: Bool {
+        extraCounters.count < StitchProject.maxExtraCounters
     }
 
     var displayName: String {

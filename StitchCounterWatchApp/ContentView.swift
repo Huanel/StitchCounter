@@ -108,6 +108,7 @@ private struct WatchProjectView: View {
                         title: project.displayRowCounterName,
                         value: project.rowCount,
                         tint: StitchColors.dustyRose,
+                        detail: goalDetail(for: project),
                         minusAction: { store.adjustRowCount(for: projectID, by: -1) },
                         plusAction: { store.adjustRowCount(for: projectID, by: 1) },
                         resetAction: { resetTarget = .rows }
@@ -121,6 +122,23 @@ private struct WatchProjectView: View {
                         plusAction: { store.adjustStitchCount(for: projectID, by: 1) },
                         resetAction: { resetTarget = .stitches }
                     )
+
+                    // Los extra se agregan y se quitan en el iPhone; acá solo
+                    // se cuentan, una página cada uno.
+                    ForEach(Array(project.extraCounters.enumerated()), id: \.element.id) { index, counter in
+                        WatchCounterView(
+                            title: counter.displayName,
+                            value: counter.count,
+                            tint: StitchColors.extraCounterAccent(at: index),
+                            minusAction: {
+                                store.adjustExtraCounter(for: projectID, counterID: counter.id, by: -1)
+                            },
+                            plusAction: {
+                                store.adjustExtraCounter(for: projectID, counterID: counter.id, by: 1)
+                            },
+                            resetAction: { resetTarget = .extra(counter.id) }
+                        )
+                    }
                 }
                 .watchPageStyleIfAvailable()
                 .navigationTitle(project.displayName)
@@ -149,7 +167,23 @@ private struct WatchProjectView: View {
             store.updateRowCount(for: projectID, rowCount: 0)
         case .stitches:
             store.updateStitchCount(for: projectID, stitchCount: 0)
+        case .extra(let counterID):
+            store.updateExtraCounterCount(for: projectID, counterID: counterID, count: 0)
         }
+    }
+
+    /// Lo que falta para el objetivo, debajo del número de vueltas. Respeta
+    /// "Oculto": si en el iPhone no se quiere ver, tampoco acá.
+    private func goalDetail(for project: StitchProject) -> String? {
+        guard project.progressPlacement != .hidden,
+              let remaining = project.rowsRemaining,
+              let percent = project.rowProgressPercent else {
+            return nil
+        }
+        if remaining == 0 {
+            return "¡Objetivo cumplido!"
+        }
+        return "Faltan \(remaining) · \(percent) %"
     }
 
     private func resetTitle(for target: WatchCounterTarget) -> String {
@@ -162,6 +196,10 @@ private struct WatchProjectView: View {
             return "Reiniciar \(project.displayRowCounterName.lowercased())"
         case .stitches:
             return "Reiniciar \(project.displayStitchCounterName.lowercased())"
+        case .extra(let counterID):
+            let name = project.extraCounters.first { $0.id == counterID }?.displayName
+                ?? ExtraCounter.defaultName
+            return "Reiniciar \(name.lowercased())"
         }
     }
 }
@@ -180,6 +218,7 @@ private extension View {
 private enum WatchCounterTarget: Identifiable {
     case stitches
     case rows
+    case extra(ExtraCounter.ID)
 
     var id: String {
         switch self {
@@ -187,6 +226,8 @@ private enum WatchCounterTarget: Identifiable {
             return "stitches"
         case .rows:
             return "rows"
+        case .extra(let counterID):
+            return "extra-\(counterID)"
         }
     }
 }
@@ -195,6 +236,8 @@ private struct WatchCounterView: View {
     let title: String
     let value: Int
     let tint: Color
+    /// Una línea chica debajo del número, para el objetivo de vueltas.
+    var detail: String? = nil
     let minusAction: () -> Void
     let plusAction: () -> Void
     let resetAction: () -> Void
@@ -218,6 +261,15 @@ private struct WatchCounterView: View {
                 .minimumScaleFactor(0.5)
                 .lineLimit(1)
                 .accessibilityLabel("\(title): \(value)")
+
+            if let detail {
+                Text(detail)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
 
             HStack(spacing: 12) {
                 CircleButton(symbol: "minus", fill: StitchColors.lavender, ink: StitchColors.text) {
