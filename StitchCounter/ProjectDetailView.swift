@@ -182,7 +182,7 @@ struct ProjectDetailView: View {
         ForEach(project.blocks, id: \.self) { block in
             blockView(block, in: project)
                 .onDrop(
-                    of: [UTType.plainText],
+                    of: [UTType.data],
                     delegate: BlockDropDelegate(
                         target: block,
                         dragging: $dragging,
@@ -338,7 +338,12 @@ struct ProjectDetailView: View {
     private func beginDragging(_ block: ProjectBlock) -> NSItemProvider {
         dragging = block
         Haptics.counted()
-        return NSItemProvider(object: "\(block)" as NSString)
+        // Como dato y no como texto: un campo de texto acepta texto, y soltar
+        // la pieza sobre un nombre o las notas pegaría algo raro adentro.
+        return NSItemProvider(
+            item: Data("\(block)".utf8) as NSData,
+            typeIdentifier: UTType.data.identifier
+        )
     }
 
     // MARK: - Objetivo
