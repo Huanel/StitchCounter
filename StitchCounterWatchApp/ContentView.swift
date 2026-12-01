@@ -96,7 +96,7 @@ private struct WatchEmptyState: View {
 
 private struct WatchProjectView: View {
     @EnvironmentObject private var store: ProjectStore
-    @State private var resetTarget: WatchCounterTarget?
+    @State private var resetTarget: CounterID?
 
     let projectID: StitchProject.ID
 
@@ -104,39 +104,18 @@ private struct WatchProjectView: View {
         Group {
             if let project = store.project(id: projectID) {
                 TabView {
-                    WatchCounterView(
-                        title: project.displayRowCounterName,
-                        value: project.rowCount,
-                        tint: StitchColors.dustyRose,
-                        detail: goalDetail(for: project),
-                        minusAction: { store.adjustRowCount(for: projectID, by: -1) },
-                        plusAction: { store.adjustRowCount(for: projectID, by: 1) },
-                        resetAction: { resetTarget = .rows }
-                    )
-
-                    WatchCounterView(
-                        title: project.displayStitchCounterName,
-                        value: project.stitchCount,
-                        tint: StitchColors.sage,
-                        minusAction: { store.adjustStitchCount(for: projectID, by: -1) },
-                        plusAction: { store.adjustStitchCount(for: projectID, by: 1) },
-                        resetAction: { resetTarget = .stitches }
-                    )
-
-                    // Los extra se agregan y se quitan en el iPhone; acá solo
-                    // se cuentan, una página cada uno.
-                    ForEach(Array(project.extraCounters.enumerated()), id: \.element.id) { index, counter in
+                    // Las páginas siguen el orden de los contadores en el
+                    // iPhone. Los extra se agregan y se quitan allá; acá solo
+                    // se cuentan.
+                    ForEach(counters(of: project), id: \.self) { counter in
                         WatchCounterView(
-                            title: counter.displayName,
-                            value: counter.count,
-                            tint: StitchColors.extraCounterAccent(at: index),
-                            minusAction: {
-                                store.adjustExtraCounter(for: projectID, counterID: counter.id, by: -1)
-                            },
-                            plusAction: {
-                                store.adjustExtraCounter(for: projectID, counterID: counter.id, by: 1)
-                            },
-                            resetAction: { resetTarget = .extra(counter.id) }
+                            title: project.displayName(of: counter),
+                            value: project.count(of: counter) ?? 0,
+                            tint: StitchColors.accent(for: counter, in: project),
+                            detail: goalDetail(for: counter, in: project),
+                            minusAction: { store.adjustCount(for: projectID, counter: counter, by: -1) },
+                            plusAction: { store.adjustCount(for: projectID, counter: counter, by: 1) },
+                            resetAction: { resetTarget = counter }
                         )
                     }
                 }
@@ -148,59 +127,45 @@ private struct WatchProjectView: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .alert(item: $resetTarget) { target in
-            Alert(
-                title: Text(resetTitle(for: target)),
-                message: Text("¿Querés volver a cero?"),
-                primaryButton: .destructive(Text("Reiniciar")) {
-                    reset(target)
-                    WKInterfaceDevice.current().play(.success)
-                },
-                secondaryButton: .cancel(Text("Cancelar"))
-            )
+        .alert(
+            resetTitle,
+            isPresented: Binding(
+                get: { resetTarget != nil },
+                set: { if !$0 { resetTarget = nil } }
+            ),
+            presenting: resetTarget
+        ) { counter in
+            Button("Reiniciar", role: .destructive) {
+                store.updateCount(for: projectID, counter: counter, count: 0)
+                WKInterfaceDevice.current().play(.success)
+            }
+            Button("Cancelar", role: .cancel) {}
+        } message: { _ in
+            Text("¿Querés volver a cero?")
         }
     }
 
-    private func reset(_ target: WatchCounterTarget) {
-        switch target {
-        case .rows:
-            store.updateRowCount(for: projectID, rowCount: 0)
-        case .stitches:
-            store.updateStitchCount(for: projectID, stitchCount: 0)
-        case .extra(let counterID):
-            store.updateExtraCounterCount(for: projectID, counterID: counterID, count: 0)
-        }
-    }
-
-    /// Lo que falta para el objetivo, debajo del número de vueltas. Respeta
-    /// "Oculto": si en el iPhone no se quiere ver, tampoco acá.
-    private func goalDetail(for project: StitchProject) -> String? {
-        guard project.progressPlacement != .hidden,
-              let remaining = project.rowsRemaining,
-              let percent = project.rowProgressPercent else {
+    private func counters(of project: StitchProject) -> [CounterID] {
+        project.blocks.compactMap { block -> CounterID? in
+            if case .counter(let counter) = block { return counter }
             return nil
         }
-        if remaining == 0 {
-            return "¡Objetivo cumplido!"
-        }
-        return "Faltan \(remaining) · \(percent) %"
     }
 
-    private func resetTitle(for target: WatchCounterTarget) -> String {
-        guard let project = store.project(id: projectID) else {
+    /// Lo que falta para el objetivo, debajo del número.
+    private func goalDetail(for counter: CounterID, in project: StitchProject) -> String? {
+        guard let progress = project.progress(of: counter) else { return nil }
+        if progress.isDone {
+            return "¡Objetivo cumplido!"
+        }
+        return "Faltan \(progress.remaining) · \(progress.percent) %"
+    }
+
+    private var resetTitle: String {
+        guard let resetTarget, let project = store.project(id: projectID) else {
             return "Reiniciar"
         }
-
-        switch target {
-        case .rows:
-            return "Reiniciar \(project.displayRowCounterName.lowercased())"
-        case .stitches:
-            return "Reiniciar \(project.displayStitchCounterName.lowercased())"
-        case .extra(let counterID):
-            let name = project.extraCounters.first { $0.id == counterID }?.displayName
-                ?? ExtraCounter.defaultName
-            return "Reiniciar \(name.lowercased())"
-        }
+        return "Reiniciar \(project.displayName(of: resetTarget).lowercased())"
     }
 }
 
@@ -211,23 +176,6 @@ private extension View {
             tabViewStyle(.verticalPage)
         } else {
             self
-        }
-    }
-}
-
-private enum WatchCounterTarget: Identifiable {
-    case stitches
-    case rows
-    case extra(ExtraCounter.ID)
-
-    var id: String {
-        switch self {
-        case .stitches:
-            return "stitches"
-        case .rows:
-            return "rows"
-        case .extra(let counterID):
-            return "extra-\(counterID)"
         }
     }
 }

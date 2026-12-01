@@ -341,8 +341,9 @@ final class StitchCounterTests: XCTestCase {
         XCTAssertFalse(project.isFavorite)
         XCTAssertNil(project.rowGoal)
         XCTAssertEqual(project.notes, "")
-        XCTAssertEqual(project.progressPlacement, .top)
+        XCTAssertNil(project.stitchGoal)
         XCTAssertTrue(project.extraCounters.isEmpty)
+        XCTAssertEqual(project.blocks, [.counter(.rows), .counter(.stitches)])
     }
 
     func testUnknownStatusFallsBackInsteadOfLosingTheLibrary() throws {
@@ -431,51 +432,152 @@ final class StitchCounterTests: XCTestCase {
         XCTAssertTrue(original.hasSameContent(as: restamped), "la fecha no es contenido")
     }
 
-    // MARK: - Objetivo de vueltas
+    // MARK: - Objetivo por contador
 
-    func testRowsRemainingAndPercent() throws {
+    func testProgressShowsWhatIsLeftAndThePercent() throws {
         var project = StitchProject(name: "A", rowCount: 30, rowGoal: 120)
-        XCTAssertEqual(project.rowsRemaining, 90)
-        XCTAssertEqual(project.rowProgressPercent, 25)
+        let progress = try XCTUnwrap(project.progress(of: .rows))
+        XCTAssertEqual(progress.remaining, 90)
+        XCTAssertEqual(progress.percent, 25)
+        XCTAssertFalse(progress.isDone)
 
         project.rowCount = 150
-        XCTAssertEqual(project.rowsRemaining, 0, "pasarse del objetivo no da negativo")
-        XCTAssertEqual(project.rowProgressPercent, 100)
+        let done = try XCTUnwrap(project.progress(of: .rows))
+        XCTAssertEqual(done.remaining, 0, "pasarse del objetivo no da negativo")
+        XCTAssertEqual(done.percent, 100)
+        XCTAssertTrue(done.isDone)
 
         project.rowGoal = nil
-        XCTAssertNil(project.rowsRemaining)
-        XCTAssertNil(project.rowProgressPercent)
+        XCTAssertNil(project.progress(of: .rows))
     }
 
     func testPercentDoesNotShowHundredBeforeTheGoal() throws {
         let project = StitchProject(name: "A", rowCount: 199, rowGoal: 200)
-        XCTAssertEqual(project.rowProgressPercent, 99)
-        XCTAssertEqual(project.rowsRemaining, 1)
+        XCTAssertEqual(project.progress(of: .rows)?.percent, 99)
+        XCTAssertEqual(project.progress(of: .rows)?.remaining, 1)
     }
 
-    func testProgressPlacementPersistsAndIsNotUndone() throws {
+    func testEveryCounterCanHaveItsOwnGoal() throws {
+        let store = makeStore()
+        let project = store.addProject()
+        let extra = try XCTUnwrap(store.addExtraCounter(for: project.id))
+
+        store.updateGoal(for: project.id, counter: .rows, goal: 7)
+        store.updateGoal(for: project.id, counter: .stitches, goal: 8)
+        store.updateGoal(for: project.id, counter: .extra(extra.id), goal: 3)
+        store.adjustCount(for: project.id, counter: .stitches, by: 2)
+
+        let reloaded = try XCTUnwrap(makeStore().project(id: project.id))
+        XCTAssertEqual(reloaded.rowGoal, 7)
+        XCTAssertEqual(reloaded.stitchGoal, 8)
+        XCTAssertEqual(reloaded.extraCounters.first?.goal, 3)
+        XCTAssertEqual(reloaded.progress(of: .stitches)?.remaining, 6)
+    }
+
+    func testGoalOfZeroRemovesItsProgress() throws {
+        let store = makeStore()
+        let project = store.addProject()
+        store.updateGoal(for: project.id, counter: .stitches, goal: 8)
+
+        store.updateGoal(for: project.id, counter: .stitches, goal: 0)
+
+        let updated = try XCTUnwrap(store.project(id: project.id))
+        XCTAssertNil(updated.stitchGoal)
+        XCTAssertFalse(updated.blocks.contains(.progress(.stitches)))
+    }
+
+    // MARK: - Orden de la pantalla
+
+    func testNewGoalShowsItsProgressRightBelowItsCounter() throws {
+        let project = StitchProject(name: "A", rowGoal: 7, stitchGoal: 8)
+
+        XCTAssertEqual(project.blocks, [
+            .counter(.rows), .progress(.rows),
+            .counter(.stitches), .progress(.stitches)
+        ])
+    }
+
+    func testProgressCanBeDraggedBetweenCounters() throws {
+        let store = makeStore()
+        let project = store.addProject()
+        store.updateGoal(for: project.id, counter: .stitches, goal: 8)
+
+        // Arriba de todo…
+        store.moveBlock(for: project.id, block: .progress(.stitches), to: .counter(.rows))
+        XCTAssertEqual(store.project(id: project.id)?.blocks, [
+            .progress(.stitches), .counter(.rows), .counter(.stitches)
+        ])
+
+        // …y de vuelta al medio.
+        store.moveBlock(for: project.id, block: .progress(.stitches), to: .counter(.rows))
+        XCTAssertEqual(makeStore().project(id: project.id)?.blocks, [
+            .counter(.rows), .progress(.stitches), .counter(.stitches)
+        ])
+    }
+
+    func testCountersCanBeReordered() throws {
+        let store = makeStore()
+        let project = store.addProject()
+
+        store.moveBlock(for: project.id, block: .counter(.stitches), to: .counter(.rows))
+
+        XCTAssertEqual(store.project(id: project.id)?.blocks, [
+            .counter(.stitches), .counter(.rows)
+        ])
+    }
+
+    func testReorderingIsNotUndone() throws {
         let store = makeStore()
         let project = store.addProject()
         store.adjustRowCount(for: project.id, by: 1)
 
-        store.updateProgressPlacement(for: project.id, placement: .bottom)
+        store.moveBlock(for: project.id, block: .counter(.stitches), to: .counter(.rows))
         store.undo()
 
         let restored = try XCTUnwrap(store.project(id: project.id))
-        XCTAssertEqual(restored.rowCount, 0)
-        XCTAssertEqual(restored.progressPlacement, .bottom)
-        XCTAssertEqual(makeStore().project(id: project.id)?.progressPlacement, .bottom)
+        XCTAssertEqual(restored.rowCount, 0, "deshacer apunta al último toque")
+        XCTAssertEqual(restored.blocks.first, .counter(.stitches), "y no desarma el orden")
     }
 
-    func testUnknownProgressPlacementFallsBackToTop() throws {
+    func testSavedOrderDropsWhatNoLongerExistsAndAddsWhatIsNew() throws {
+        let gone = UUID()
+        var project = StitchProject(
+            name: "A",
+            stitchGoal: 8,
+            layout: [
+                .counter(.stitches),
+                .counter(.extra(gone)),
+                .progress(.rows),
+                .counter(.rows)
+            ]
+        )
+        let extra = ExtraCounter(name: "Aumentos")
+        project.extraCounters = [extra]
+
+        XCTAssertEqual(project.blocks, [
+            .counter(.stitches), .progress(.stitches),
+            .counter(.rows),
+            .counter(.extra(extra.id))
+        ])
+    }
+
+    func testFirstProgressFollowsTheScreenOrder() throws {
+        var project = StitchProject(name: "A", stitchCount: 2, rowCount: 1, rowGoal: 7, stitchGoal: 8)
+        XCTAssertEqual(project.firstProgress?.goal, 7)
+
+        project.moveBlock(.progress(.stitches), to: .counter(.rows))
+        XCTAssertEqual(project.firstProgress?.goal, 8)
+    }
+
+    func testUnknownLayoutFallsBackToTheUsualOrder() throws {
         let id = UUID()
         let futureJSON = """
         [{"id":"\(id.uuidString)","name":"Del futuro","stitchCount":1,"rowCount":1,
-          "progressPlacement":"sideways"}]
+          "layout":[{"sideways":{}}]}]
         """
         userDefaults.set(Data(futureJSON.utf8), forKey: "stitchProjects")
 
-        XCTAssertEqual(makeStore().project(id: id)?.progressPlacement, .top)
+        XCTAssertEqual(makeStore().project(id: id)?.blocks, [.counter(.rows), .counter(.stitches)])
     }
 
     // MARK: - Contadores extra

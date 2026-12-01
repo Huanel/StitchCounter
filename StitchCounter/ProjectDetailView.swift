@@ -1,8 +1,17 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ProjectDetailView: View {
     @EnvironmentObject private var store: ProjectStore
     @State private var pendingAlert: CounterAlert?
+
+    /// El contador cuyo objetivo se está editando, y lo que se lleva escrito.
+    @State private var goalEditing: CounterID?
+    @State private var goalDraft = ""
+
+    /// Lo que se está arrastrando. Las piezas sobre las que pasa lo usan para
+    /// saber qué mover; al soltar se olvida.
+    @State private var dragging: ProjectBlock?
 
     /// En iPhone el alto compacto significa apaisado. Se lee del entorno en vez
     /// de medir la pantalla: es la misma respuesta y no necesita GeometryReader.
@@ -19,6 +28,17 @@ struct ProjectDetailView: View {
 
             if let project = store.project(id: projectID) {
                 counterContent(for: project)
+                    // En otra vista que el aviso de reiniciar: dos `.alert`
+                    // sobre la misma vista se pisan entre sí.
+                    .alert(
+                        goalAlertTitle,
+                        isPresented: isEditingGoal,
+                        presenting: goalEditing,
+                        actions: { goalAlertActions(for: $0) },
+                        message: { _ in
+                            Text("Se muestra cuánto falta y el porcentaje hecho. Mantené apretada la barrita para moverla.")
+                        }
+                    )
             } else {
                 missingProjectView
             }
@@ -57,22 +77,15 @@ struct ProjectDetailView: View {
                         store.toggleFavorite(for: projectID)
                     }
 
-                    ViewModeMenu(
-                        selection: project.viewMode,
-                        progressTitle: progressTitle(for: project),
-                        progressPlacement: project.progressPlacement,
-                        select: { viewMode in
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                store.updateViewMode(for: projectID, viewMode: viewMode)
-                            }
-                        },
-                        selectPlacement: movePlacement
-                    )
+                    ViewModeMenu(selection: project.viewMode) { viewMode in
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            store.updateViewMode(for: projectID, viewMode: viewMode)
+                        }
+                    }
                 }
             }
 
-            // El teclado numérico del objetivo no tiene tecla de enviar, y las
-            // notas usan el enter para saltar de línea: sin este botón no
+            // Las notas usan el enter para saltar de línea: sin este botón no
             // habría cómo cerrar el teclado sin scrollear.
             ToolbarItemGroup(placement: .keyboard) {
                 Spacer()
@@ -90,7 +103,7 @@ struct ProjectDetailView: View {
         // una pantalla chica o con contadores extra alguno quede cortado.
         return GeometryReader { proxy in
             ScrollView {
-                VStack(spacing: isLandscape ? 12 : 24) {
+                VStack(spacing: isLandscape ? 12 : 18) {
                 // Vertical: el nombre va acá y se puede editar tocándolo. De
                 // costado vive en la barra de navegación, así que se rota el
                 // teléfono para renombrar.
@@ -112,41 +125,39 @@ struct ProjectDetailView: View {
                             .foregroundColor(StitchColors.secondaryText)
                     }
                     .padding(.top, 18)
+                    .padding(.bottom, 6)
                 }
 
-                if project.progressPlacement == .top {
-                    progressSection(for: project)
-                }
+                if isLandscape {
+                    landscapeBlocks(for: project)
+                        .padding(.top, 6)
+                } else {
+                    portraitBlocks(for: project)
 
-                countersSection(for: project)
-                    .padding(.top, isLandscape ? 6 : 0)
-
-                // De costado la pantalla es para contar: agregar contadores y
-                // el resto de la vista completa vuelven al girar el teléfono.
-                if !isLandscape && project.canAddExtraCounter {
-                    AddCounterButton {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            _ = store.addExtraCounter(for: projectID)
-                        }
-                        Haptics.counted()
-                    }
-                }
-
-                if project.progressPlacement == .bottom {
-                    progressSection(for: project)
-                }
-
-                if isComplete && !isLandscape {
-                    ProjectDetailsCard(
-                        project: project,
-                        selectStatus: { status in
+                    // De costado la pantalla es para contar: agregar contadores
+                    // y el resto de la vista completa vuelven al girar.
+                    if project.canAddExtraCounter {
+                        AddCounterButton {
                             withAnimation(.easeInOut(duration: 0.2)) {
-                                store.updateStatus(for: projectID, status: status)
+                                _ = store.addExtraCounter(for: projectID)
                             }
-                        },
-                        commitNotes: { store.updateNotes(for: projectID, notes: $0) }
-                    )
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                            Haptics.counted()
+                        }
+                    }
+
+                    if isComplete {
+                        ProjectDetailsCard(
+                            project: project,
+                            selectStatus: { status in
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    store.updateStatus(for: projectID, status: status)
+                                }
+                            },
+                            commitNotes: { store.updateNotes(for: projectID, notes: $0) }
+                        )
+                        .padding(.top, 6)
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    }
                 }
             }
             .padding(.horizontal, isLandscape ? 16 : 22)
@@ -163,134 +174,218 @@ struct ProjectDetailView: View {
         }
     }
 
-    // MARK: - Objetivo de vueltas
+    // MARK: - Piezas de la pantalla
+
+    /// De pie, cada pieza va en el orden guardado y se puede arrastrar: la
+    /// barrita de progreso entera, el contador desde su manija.
+    private func portraitBlocks(for project: StitchProject) -> some View {
+        ForEach(project.blocks, id: \.self) { block in
+            blockView(block, in: project)
+                .onDrop(
+                    of: [UTType.plainText],
+                    delegate: BlockDropDelegate(
+                        target: block,
+                        dragging: $dragging,
+                        move: { moved, target in
+                            store.moveBlock(for: projectID, block: moved, to: target)
+                        }
+                    )
+                )
+                .transition(.opacity.combined(with: .scale(scale: 0.95)))
+        }
+    }
 
     @ViewBuilder
-    private func progressSection(for project: StitchProject) -> some View {
-        if isLandscape {
-            // De costado no se edita el objetivo: solo se ve cuánto falta, en
-            // una franja finita para no robarle alto a los contadores.
-            if project.rowGoal != nil {
-                CompactRowProgress(project: project)
-                    .transition(.opacity)
+    private func blockView(_ block: ProjectBlock, in project: StitchProject) -> some View {
+        switch block {
+        case .counter(let counter):
+            counterCard(for: counter, in: project, isDraggable: true)
+
+        case .progress(let counter):
+            if let progress = project.progress(of: counter) {
+                CounterProgressChip(
+                    name: project.displayName(of: counter),
+                    progress: progress,
+                    accentColor: StitchColors.accent(for: counter, in: project)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 20))
+                .onTapGesture { startEditingGoal(of: counter, in: project) }
+                .onDrag { beginDragging(block) }
             }
-        } else {
-            RowGoalCard(
-                project: project,
-                commitRowGoal: { store.updateRowGoal(for: projectID, rowGoal: $0) },
-                selectPlacement: movePlacement
-            )
-            .transition(.opacity)
         }
     }
 
-    private func movePlacement(_ placement: StitchProject.ProgressPlacement) {
-        withAnimation(.easeInOut(duration: 0.25)) {
-            store.updateProgressPlacement(for: projectID, placement: placement)
+    /// De costado no se arrastra ni se edita: las barritas van juntas arriba,
+    /// finitas, y los contadores de a dos por fila en el orden elegido.
+    private func landscapeBlocks(for project: StitchProject) -> some View {
+        let blocks = project.blocks
+        let progressCounters = blocks.compactMap { block -> CounterID? in
+            if case .progress(let counter) = block { return counter }
+            return nil
         }
-    }
+        let counters = blocks.compactMap { block -> CounterID? in
+            if case .counter(let counter) = block { return counter }
+            return nil
+        }
 
-    private func progressTitle(for project: StitchProject) -> String {
-        "Objetivo de \(project.displayRowCounterName.lowercased())"
-    }
-
-    // MARK: - Contadores
-
-    @ViewBuilder
-    private func countersSection(for project: StitchProject) -> some View {
-        let slots = CounterSlot.all(for: project)
-
-        if isLandscape {
-            // Apaisado pone los contadores lado a lado en vez de uno debajo del
-            // otro: tejiendo querés los dos a mano sin scrollear. Con extras van
-            // de a dos por fila, que más angostos no entran los botones.
-            VStack(spacing: 16) {
-                ForEach(slots.chunked(by: 2), id: \.first) { row in
-                    HStack(alignment: .top, spacing: 16) {
-                        ForEach(row) { slot in
-                            counterCard(for: slot, in: project)
+        return VStack(spacing: 12) {
+            if !progressCounters.isEmpty {
+                HStack(spacing: 12) {
+                    ForEach(progressCounters, id: \.self) { counter in
+                        if let progress = project.progress(of: counter) {
+                            CounterProgressChip(
+                                name: project.displayName(of: counter),
+                                progress: progress,
+                                accentColor: StitchColors.accent(for: counter, in: project)
+                            )
                         }
                     }
                 }
             }
-        } else {
-            VStack(spacing: 18) {
-                ForEach(slots) { slot in
-                    counterCard(for: slot, in: project)
-                        .transition(.opacity.combined(with: .scale(scale: 0.95)))
+
+            VStack(spacing: 16) {
+                ForEach(counters.chunked(by: 2), id: \.first) { row in
+                    HStack(alignment: .top, spacing: 16) {
+                        ForEach(row, id: \.self) { counter in
+                            counterCard(for: counter, in: project, isDraggable: false)
+                        }
+                    }
                 }
             }
         }
     }
 
     @ViewBuilder
-    private func counterCard(for slot: CounterSlot, in project: StitchProject) -> some View {
-        switch slot {
+    private func counterCard(
+        for counter: CounterID,
+        in project: StitchProject,
+        isDraggable: Bool
+    ) -> some View {
+        let name = project.displayName(of: counter)
+        let block = ProjectBlock.counter(counter)
+
+        let goalAction: (() -> Void)? = isLandscape
+            ? nil
+            : { startEditingGoal(of: counter, in: project) }
+        let dragItem: (() -> NSItemProvider)? = isDraggable
+            ? { beginDragging(block) }
+            : nil
+
+        CounterCard(
+            title: rawName(of: counter, in: project),
+            commitTitle: { rename(counter, to: $0) },
+            defaultTitle: defaultName(of: counter),
+            value: project.count(of: counter) ?? 0,
+            accentColor: StitchColors.accent(for: counter, in: project),
+            isCompact: isLandscape,
+            hasGoal: project.goal(of: counter) != nil,
+            minusAction: { adjust(counter, by: -1) },
+            plusAction: { adjust(counter, by: 1) },
+            resetAction: { pendingAlert = .reset(counter) },
+            goalAction: goalAction,
+            removeAction: removeAction(for: counter),
+            dragItem: dragItem,
+            dragPreviewTitle: name
+        )
+    }
+
+    /// Quitar se hace de pie, con espacio para leer el aviso, y solo los
+    /// contadores extra: Vueltas y Puntos son fijos.
+    private func removeAction(for counter: CounterID) -> (() -> Void)? {
+        guard !isLandscape, case .extra(let extraID) = counter else { return nil }
+        return { pendingAlert = .remove(extraID) }
+    }
+
+    private func rawName(of counter: CounterID, in project: StitchProject) -> String {
+        switch counter {
         case .rows:
-            CounterCard(
-                title: project.rowCounterName,
-                commitTitle: { store.updateRowCounterName(for: projectID, name: $0) },
-                defaultTitle: StitchProject.defaultRowCounterName,
-                value: project.rowCount,
-                accentColor: StitchColors.dustyRose,
-                isCompact: isLandscape,
-                minusAction: { adjust(slot, by: -1) },
-                plusAction: { adjust(slot, by: 1) },
-                resetAction: { pendingAlert = .reset(slot) }
-            )
-
+            return project.rowCounterName
         case .stitches:
-            CounterCard(
-                title: project.stitchCounterName,
-                commitTitle: { store.updateStitchCounterName(for: projectID, name: $0) },
-                defaultTitle: StitchProject.defaultStitchCounterName,
-                value: project.stitchCount,
-                accentColor: StitchColors.sage,
-                isCompact: isLandscape,
-                minusAction: { adjust(slot, by: -1) },
-                plusAction: { adjust(slot, by: 1) },
-                resetAction: { pendingAlert = .reset(slot) }
-            )
-
-        case .extra(let counterID):
-            if let index = project.extraCounters.firstIndex(where: { $0.id == counterID }) {
-                let counter = project.extraCounters[index]
-                // Quitar se hace de pie, con espacio para leer el aviso.
-                let removeAction: (() -> Void)? = isLandscape
-                    ? nil
-                    : { pendingAlert = .remove(counterID) }
-                CounterCard(
-                    title: counter.name,
-                    commitTitle: { name in
-                        store.updateExtraCounterName(
-                            for: projectID,
-                            counterID: counterID,
-                            name: name
-                        )
-                    },
-                    defaultTitle: ExtraCounter.defaultName,
-                    value: counter.count,
-                    accentColor: StitchColors.extraCounterAccent(at: index),
-                    isCompact: isLandscape,
-                    minusAction: { adjust(slot, by: -1) },
-                    plusAction: { adjust(slot, by: 1) },
-                    resetAction: { pendingAlert = .reset(slot) },
-                    removeAction: removeAction
-                )
-            }
+            return project.stitchCounterName
+        case .extra(let extraID):
+            return project.extraCounters.first { $0.id == extraID }?.name ?? ""
         }
     }
 
-    private func adjust(_ slot: CounterSlot, by amount: Int) {
+    private func defaultName(of counter: CounterID) -> String {
+        switch counter {
+        case .rows:
+            return StitchProject.defaultRowCounterName
+        case .stitches:
+            return StitchProject.defaultStitchCounterName
+        case .extra:
+            return ExtraCounter.defaultName
+        }
+    }
+
+    private func rename(_ counter: CounterID, to name: String) {
+        switch counter {
+        case .rows:
+            store.updateRowCounterName(for: projectID, name: name)
+        case .stitches:
+            store.updateStitchCounterName(for: projectID, name: name)
+        case .extra(let extraID):
+            store.updateExtraCounterName(for: projectID, counterID: extraID, name: name)
+        }
+    }
+
+    private func adjust(_ counter: CounterID, by amount: Int) {
         withAnimation(.easeInOut(duration: 0.18)) {
-            switch slot {
-            case .rows:
-                store.adjustRowCount(for: projectID, by: amount)
-            case .stitches:
-                store.adjustStitchCount(for: projectID, by: amount)
-            case .extra(let counterID):
-                store.adjustExtraCounter(for: projectID, counterID: counterID, by: amount)
+            store.adjustCount(for: projectID, counter: counter, by: amount)
+        }
+    }
+
+    private func beginDragging(_ block: ProjectBlock) -> NSItemProvider {
+        dragging = block
+        Haptics.counted()
+        return NSItemProvider(object: "\(block)" as NSString)
+    }
+
+    // MARK: - Objetivo
+
+    private var isEditingGoal: Binding<Bool> {
+        Binding(
+            get: { goalEditing != nil },
+            set: { isPresented in
+                if !isPresented { goalEditing = nil }
             }
+        )
+    }
+
+    private var goalAlertTitle: String {
+        guard let goalEditing, let project = store.project(id: projectID) else {
+            return "Objetivo"
+        }
+        return "Objetivo de \(project.displayName(of: goalEditing).lowercased())"
+    }
+
+    private func startEditingGoal(of counter: CounterID, in project: StitchProject) {
+        goalDraft = project.goal(of: counter).map(String.init) ?? ""
+        goalEditing = counter
+    }
+
+    @ViewBuilder
+    private func goalAlertActions(for counter: CounterID) -> some View {
+        TextField("Sin objetivo", text: $goalDraft)
+            .keyboardType(.numberPad)
+
+        Button("Guardar") {
+            // Vacío, cero o algo que no es un número: sin objetivo.
+            saveGoal(Int(goalDraft.filter(\.isNumber)), for: counter)
+        }
+
+        if store.project(id: projectID)?.goal(of: counter) != nil {
+            Button("Quitar objetivo", role: .destructive) {
+                saveGoal(nil, for: counter)
+            }
+        }
+
+        Button("Cancelar", role: .cancel) {}
+    }
+
+    private func saveGoal(_ goal: Int?, for counter: CounterID) {
+        withAnimation(.easeInOut(duration: 0.2)) {
+            store.updateGoal(for: projectID, counter: counter, goal: goal)
         }
     }
 
@@ -298,34 +393,38 @@ struct ProjectDetailView: View {
 
     private func makeAlert(for alert: CounterAlert) -> Alert {
         switch alert {
-        case .reset(let slot):
-            let counterName = displayCounterName(for: slot).lowercased()
+        case .reset(let counter):
+            let counterName = displayName(of: counter).lowercased()
             return Alert(
                 title: Text("Reiniciar \(counterName)"),
                 message: Text("¿Querés volver \(counterName) a cero?"),
                 primaryButton: .destructive(Text("Reiniciar")) {
                     withAnimation(.easeInOut(duration: 0.2)) {
-                        reset(slot)
+                        store.updateCount(for: projectID, counter: counter, count: 0)
                     }
                     Haptics.completed()
                 },
                 secondaryButton: .cancel(Text("Cancelar"))
             )
 
-        case .remove(let counterID):
-            let counterName = displayCounterName(for: .extra(counterID))
+        case .remove(let extraID):
+            let counterName = displayName(of: .extra(extraID))
             return Alert(
                 title: Text("Quitar \(counterName.lowercased())"),
                 message: Text("Se borra el contador y lo que llevaba contado. Podés recuperarlo con deshacer."),
                 primaryButton: .destructive(Text("Quitar")) {
                     withAnimation(.easeInOut(duration: 0.2)) {
-                        store.removeExtraCounter(for: projectID, counterID: counterID)
+                        store.removeExtraCounter(for: projectID, counterID: extraID)
                     }
                     Haptics.completed()
                 },
                 secondaryButton: .cancel(Text("Cancelar"))
             )
         }
+    }
+
+    private func displayName(of counter: CounterID) -> String {
+        store.project(id: projectID)?.displayName(of: counter) ?? defaultName(of: counter)
     }
 
     private func dismissKeyboard() {
@@ -343,73 +442,45 @@ struct ProjectDetailView: View {
             .foregroundColor(StitchColors.text)
             .padding()
     }
-
-    private func reset(_ slot: CounterSlot) {
-        switch slot {
-        case .rows:
-            store.updateRowCount(for: projectID, rowCount: 0)
-        case .stitches:
-            store.updateStitchCount(for: projectID, stitchCount: 0)
-        case .extra(let counterID):
-            store.updateExtraCounterCount(for: projectID, counterID: counterID, count: 0)
-        }
-    }
-
-    private func displayCounterName(for slot: CounterSlot) -> String {
-        guard let project = store.project(id: projectID) else {
-            return slot.defaultName
-        }
-
-        switch slot {
-        case .rows:
-            return project.displayRowCounterName
-        case .stitches:
-            return project.displayStitchCounterName
-        case .extra(let counterID):
-            return project.extraCounters.first { $0.id == counterID }?.displayName
-                ?? ExtraCounter.defaultName
-        }
-    }
 }
 
-/// Cada contador que se ve en la pantalla de un proyecto, en orden: los dos de
-/// siempre y después los extra.
-enum CounterSlot: Hashable, Identifiable {
-    case rows
-    case stitches
-    case extra(ExtraCounter.ID)
-
-    var id: Self { self }
-
-    var defaultName: String {
-        switch self {
-        case .rows:
-            return StitchProject.defaultRowCounterName
-        case .stitches:
-            return StitchProject.defaultStitchCounterName
-        case .extra:
-            return ExtraCounter.defaultName
-        }
-    }
-
-    static func all(for project: StitchProject) -> [CounterSlot] {
-        [.rows, .stitches] + project.extraCounters.map { .extra($0.id) }
-    }
-}
-
-/// Lo que puede preguntar la pantalla antes de tocar un contador. Va en un solo
-/// tipo porque dos `.alert` sobre la misma vista se pisan entre sí.
+/// Lo que puede preguntar la pantalla antes de tocar un contador.
 private enum CounterAlert: Identifiable {
-    case reset(CounterSlot)
+    case reset(CounterID)
     case remove(ExtraCounter.ID)
 
     var id: String {
         switch self {
-        case .reset(let slot):
-            return "reset-\(slot)"
-        case .remove(let counterID):
-            return "remove-\(counterID)"
+        case .reset(let counter):
+            return "reset-\(counter)"
+        case .remove(let extraID):
+            return "remove-\(extraID)"
         }
+    }
+}
+
+/// Reordena en vivo: al pasar lo arrastrado por encima de otra pieza, toma su
+/// lugar. Soltar solo termina el gesto, porque el orden ya quedó guardado.
+private struct BlockDropDelegate: DropDelegate {
+    let target: ProjectBlock
+    @Binding var dragging: ProjectBlock?
+    let move: (ProjectBlock, ProjectBlock) -> Void
+
+    func dropEntered(info: DropInfo) {
+        guard let dragging, dragging != target else { return }
+        withAnimation(.easeInOut(duration: 0.2)) {
+            move(dragging, target)
+        }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        // Sin esto iOS muestra el "+" verde de copiar.
+        DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        dragging = nil
+        return true
     }
 }
 
@@ -496,11 +567,18 @@ struct CounterCard: View {
     /// Apaisado: la tarjeta comparte el ancho con la otra y hay menos alto, así
     /// que encoge el número y los botones en vez de recortarse.
     var isCompact: Bool = false
+    /// Pinta la banderita llena cuando el contador ya tiene objetivo.
+    var hasGoal: Bool = false
     let minusAction: () -> Void
     let plusAction: () -> Void
     let resetAction: () -> Void
+    /// Abre el objetivo. `nil` esconde la banderita (de costado).
+    var goalAction: (() -> Void)? = nil
     /// Solo los contadores extra se pueden quitar; Vueltas y Puntos son fijos.
     var removeAction: (() -> Void)? = nil
+    /// Con esto aparece la manija para arrastrar la tarjeta a otro lugar.
+    var dragItem: (() -> NSItemProvider)? = nil
+    var dragPreviewTitle: String = ""
 
     private var displayTitle: String {
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -518,6 +596,8 @@ struct CounterCard: View {
             .font(.system(size: 24, weight: .semibold, design: .rounded))
             .foregroundColor(StitchColors.text)
             .multilineTextAlignment(.center)
+            // Deja libre la esquina de la manija.
+            .padding(.horizontal, dragItem == nil ? 0 : 30)
             .accessibilityLabel("Nombre de \(defaultTitle.lowercased())")
 
             Text("\(value)")
@@ -553,11 +633,11 @@ struct CounterCard: View {
             }
 
             HStack(spacing: 10) {
+                // Solo "Reiniciar": el nombre ya está arriba, y con nombres
+                // largos el botón no entraba al lado de los otros.
                 Button(action: resetAction) {
-                    Text("Reiniciar \(displayTitle.lowercased())")
+                    Text("Reiniciar")
                         .font(.system(size: 15, weight: .semibold, design: .rounded))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
                         .padding(.horizontal, 18)
                         .padding(.vertical, 10)
                         .background(StitchColors.softTerracotta)
@@ -566,17 +646,21 @@ struct CounterCard: View {
                 }
                 .accessibilityLabel("Reiniciar \(displayTitle.lowercased())")
 
+                if let goalAction {
+                    SmallCardButton(
+                        systemImage: hasGoal ? "flag.fill" : "flag",
+                        action: goalAction
+                    )
+                    .accessibilityLabel(
+                        hasGoal
+                            ? "Cambiar objetivo de \(displayTitle.lowercased())"
+                            : "Poner objetivo a \(displayTitle.lowercased())"
+                    )
+                }
+
                 if let removeAction {
-                    Button(action: removeAction) {
-                        Image(systemName: "trash")
-                            .font(.system(size: 15, weight: .semibold))
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 10)
-                            .background(StitchColors.lavender)
-                            .foregroundColor(StitchColors.text)
-                            .cornerRadius(18)
-                    }
-                    .accessibilityLabel("Quitar \(displayTitle.lowercased())")
+                    SmallCardButton(systemImage: "trash", action: removeAction)
+                        .accessibilityLabel("Quitar \(displayTitle.lowercased())")
                 }
             }
         }
@@ -586,68 +670,78 @@ struct CounterCard: View {
         .background(StitchColors.card)
         .cornerRadius(28)
         .shadow(color: StitchColors.shadow, radius: 12, x: 0, y: 6)
+        .overlay(alignment: .topLeading) {
+            if let dragItem {
+                DragHandle(title: dragPreviewTitle, dragItem: dragItem)
+                    .padding(6)
+            }
+        }
+    }
+}
+
+/// Botón cuadradito del pie de la tarjeta, al lado de Reiniciar.
+private struct SmallCardButton: View {
+    let systemImage: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 15, weight: .semibold))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(StitchColors.lavender)
+                .foregroundColor(StitchColors.text)
+                .cornerRadius(18)
+        }
+    }
+}
+
+/// La manija de la tarjeta. Se arrastra desde acá y no desde toda la tarjeta
+/// para que dejar el dedo apoyado en el + no la levante sin querer.
+private struct DragHandle: View {
+    let title: String
+    let dragItem: () -> NSItemProvider
+
+    var body: some View {
+        Image(systemName: "line.3.horizontal")
+            .font(.system(size: 17, weight: .semibold))
+            .foregroundColor(StitchColors.secondaryText)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+            .onDrag(dragItem) {
+                Text(title)
+                    .font(.system(size: 17, weight: .semibold, design: .rounded))
+                    .foregroundColor(StitchColors.text)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 12)
+                    .background(StitchColors.card)
+                    .clipShape(Capsule())
+            }
+            .accessibilityLabel("Mover \(title.lowercased())")
+            .accessibilityHint("Mantené apretado y arrastrá")
     }
 }
 
 /// Elige entre la vista simple y la completa, como el selector de la
-/// calculadora, y dónde va la tarjeta del objetivo. El ícono muestra la vista
-/// actual. Es la única forma de volver a mostrar la tarjeta si se ocultó.
+/// calculadora. El ícono muestra la vista actual.
 struct ViewModeMenu: View {
     let selection: StitchProject.ViewMode
-    let progressTitle: String
-    let progressPlacement: StitchProject.ProgressPlacement
     let select: (StitchProject.ViewMode) -> Void
-    let selectPlacement: (StitchProject.ProgressPlacement) -> Void
 
     var body: some View {
         Menu {
-            Section("Vista") {
-                Picker("Vista", selection: Binding(get: { selection }, set: select)) {
-                    ForEach(StitchProject.ViewMode.allCases) { viewMode in
-                        Label(viewMode.label, systemImage: viewMode.symbolName)
-                            .tag(viewMode)
-                    }
+            Picker("Vista", selection: Binding(get: { selection }, set: select)) {
+                ForEach(StitchProject.ViewMode.allCases) { viewMode in
+                    Label(viewMode.label, systemImage: viewMode.symbolName)
+                        .tag(viewMode)
                 }
-            }
-
-            Section(progressTitle) {
-                ProgressPlacementPicker(
-                    selection: progressPlacement,
-                    select: selectPlacement
-                )
             }
         } label: {
             Label("Vista", systemImage: selection.symbolName)
         }
         .accessibilityLabel("Vista \(selection.label.lowercased())")
-        .accessibilityHint("Cambia entre la vista simple y la completa, y dónde va el objetivo")
-    }
-}
-
-private struct ProgressPlacementPicker: View {
-    let selection: StitchProject.ProgressPlacement
-    let select: (StitchProject.ProgressPlacement) -> Void
-
-    var body: some View {
-        Picker("Objetivo", selection: Binding(get: { selection }, set: select)) {
-            ForEach(StitchProject.ProgressPlacement.allCases) { placement in
-                Label(placement.label, systemImage: placement.symbolName)
-                    .tag(placement)
-            }
-        }
-    }
-}
-
-private extension StitchProject.ProgressPlacement {
-    var symbolName: String {
-        switch self {
-        case .top:
-            return "arrow.up.to.line"
-        case .bottom:
-            return "arrow.down.to.line"
-        case .hidden:
-            return "eye.slash"
-        }
+        .accessibilityHint("Cambia entre la vista simple y la completa")
     }
 }
 
@@ -701,165 +795,61 @@ struct ProgressBar: View {
     }
 }
 
-/// El objetivo de vueltas: se carga acá mismo y muestra cuánto falta y qué
-/// porcentaje va hecho. Desde su menú se manda arriba, abajo o se oculta.
-private struct RowGoalCard: View {
-    let project: StitchProject
-    let commitRowGoal: (Int?) -> Void
-    let selectPlacement: (StitchProject.ProgressPlacement) -> Void
+/// La barrita de progreso de un contador: cuánto falta y qué porcentaje va
+/// hecho, en poco alto. Se toca para cambiar el objetivo y se mantiene
+/// apretada para llevarla a otro lugar.
+private struct CounterProgressChip: View {
+    let name: String
+    let progress: CounterProgress
+    let accentColor: Color
 
-    private var title: String {
-        "Objetivo de \(project.displayRowCounterName.lowercased())"
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text(title)
-                    .font(.system(size: 15, weight: .semibold, design: .rounded))
-                    .foregroundColor(StitchColors.secondaryText)
-
-                Spacer(minLength: 8)
-
-                Menu {
-                    ProgressPlacementPicker(
-                        selection: project.progressPlacement,
-                        select: selectPlacement
-                    )
-                } label: {
-                    Image(systemName: "arrow.up.arrow.down")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundColor(StitchColors.secondaryText)
-                        .frame(width: 32, height: 32)
-                        .background(StitchColors.background)
-                        .clipShape(Circle())
-                }
-                .accessibilityLabel("Mover el objetivo")
-                .accessibilityHint("Arriba, abajo u oculto")
-            }
-
-            HStack(spacing: 10) {
-                EditableName(
-                    placeholder: "Sin objetivo",
-                    value: project.rowGoal.map(String.init) ?? "",
-                    autocapitalization: .never,
-                    keyboardType: .numberPad,
-                    // Vacío, cero o algo que no es un número: sin objetivo.
-                    commit: { commitRowGoal(Int($0.filter(\.isNumber))) }
-                )
-                .font(.system(size: 20, weight: .semibold, design: .rounded))
-                .foregroundColor(StitchColors.text)
-                .accessibilityLabel(title)
-
-                if project.rowGoal != nil {
-                    Button {
-                        commitRowGoal(nil)
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 20))
-                            .foregroundColor(StitchColors.secondaryText)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Quitar objetivo")
-                }
-            }
-            .fieldBackground()
-
-            if let summary = RowGoalSummary(project: project) {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(alignment: .firstTextBaseline) {
-                        Text(summary.headline)
-                            .font(.system(size: 22, weight: .bold, design: .rounded))
-                            .foregroundColor(StitchColors.text)
-
-                        Spacer(minLength: 8)
-
-                        Text("\(summary.percent) %")
-                            .font(.system(size: 22, weight: .bold, design: .rounded))
-                            .foregroundColor(StitchColors.dustyRose)
-                            .monospacedDigit()
-                    }
-
-                    ProgressBar(fraction: summary.fraction, color: StitchColors.dustyRose)
-
-                    Text(summary.detail)
-                        .font(.system(size: 14, weight: .medium, design: .rounded))
-                        .foregroundColor(StitchColors.secondaryText)
-                }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(summary.spoken)
-                .transition(.opacity)
-            }
+    private var headline: String {
+        if progress.isDone {
+            return "¡Listo!"
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 20)
-        .padding(.horizontal, 18)
-        .background(StitchColors.card)
-        .cornerRadius(28)
-        .shadow(color: StitchColors.shadow, radius: 12, x: 0, y: 6)
+        // "Falta"/"Faltan" sin el nombre del contador: el nombre se puede
+        // cambiar y no hay forma segura de ponerlo en singular.
+        return progress.remaining == 1 ? "Falta 1" : "Faltan \(progress.remaining)"
     }
-}
 
-/// La franja de progreso de costado: barra y cuánto falta, sin edición.
-private struct CompactRowProgress: View {
-    let project: StitchProject
+    private var spoken: String {
+        let detail = "\(name): \(progress.value) de \(progress.goal)"
+        if progress.isDone {
+            return "\(detail). Objetivo cumplido"
+        }
+        return "\(detail). \(headline), \(progress.percent) por ciento"
+    }
 
     var body: some View {
-        if let summary = RowGoalSummary(project: project) {
-            HStack(spacing: 14) {
-                ProgressBar(fraction: summary.fraction, color: StitchColors.dustyRose)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("\(name) · \(progress.value) de \(progress.goal)")
+                    .font(.system(size: 14, weight: .medium, design: .rounded))
+                    .foregroundColor(StitchColors.secondaryText)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
 
-                Text("\(summary.headline) · \(summary.percent) %")
-                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                Spacer(minLength: 6)
+
+                Text("\(headline) · \(progress.percent) %")
+                    .font(.system(size: 16, weight: .bold, design: .rounded))
                     .foregroundColor(StitchColors.text)
                     .monospacedDigit()
                     .lineLimit(1)
                     .fixedSize()
             }
-            .padding(.vertical, 12)
-            .padding(.horizontal, 18)
-            .background(StitchColors.card)
-            .cornerRadius(20)
-            .shadow(color: StitchColors.shadow, radius: 8, x: 0, y: 4)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(summary.spoken)
+
+            ProgressBar(fraction: progress.fraction, color: accentColor, height: 8)
         }
-    }
-}
-
-/// Los textos del progreso, armados en un solo lugar para que la tarjeta y la
-/// franja de costado digan lo mismo.
-private struct RowGoalSummary {
-    let fraction: Double
-    let percent: Int
-    let headline: String
-    let detail: String
-    let spoken: String
-
-    init?(project: StitchProject) {
-        guard let goal = project.rowGoal,
-              let fraction = project.rowProgress,
-              let percent = project.rowProgressPercent,
-              let remaining = project.rowsRemaining else {
-            return nil
-        }
-
-        let rowName = project.displayRowCounterName.lowercased()
-        let detail = "\(project.rowCount) de \(goal) \(rowName)"
-        self.fraction = fraction
-        self.percent = percent
-        self.detail = detail
-
-        if remaining == 0 {
-            headline = "¡Objetivo cumplido!"
-            spoken = "Objetivo cumplido: \(detail)"
-        } else {
-            // "Falta"/"Faltan" sin el nombre del contador: el nombre se puede
-            // cambiar y no hay forma segura de ponerlo en singular.
-            let headline = remaining == 1 ? "Falta 1" : "Faltan \(remaining)"
-            self.headline = headline
-            spoken = "\(headline) \(rowName), \(percent) por ciento. \(detail)"
-        }
+        .padding(.vertical, 12)
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity)
+        .background(StitchColors.card)
+        .cornerRadius(20)
+        .shadow(color: StitchColors.shadow, radius: 8, x: 0, y: 4)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(spoken)
+        .accessibilityHint("Tocá para cambiar el objetivo")
     }
 }
 

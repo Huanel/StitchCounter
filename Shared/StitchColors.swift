@@ -22,4 +22,17 @@ extension StitchColors {
         let palette = [terracotta, dustyRose, sage]
         return palette[index % palette.count]
     }
+
+    /// El color de un contador: el de su botón de sumar y el de su barrita.
+    static func accent(for counter: CounterID, in project: StitchProject) -> Color {
+        switch counter {
+        case .rows:
+            return dustyRose
+        case .stitches:
+            return sage
+        case .extra(let id):
+            let index = project.extraCounters.firstIndex { $0.id == id } ?? 0
+            return extraCounterAccent(at: index)
+        }
+    }
 }

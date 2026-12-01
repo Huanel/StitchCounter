@@ -276,15 +276,15 @@ private struct ProjectRow: View {
                                 .clipShape(Capsule())
                         }
 
-                        if let progress = project.rowProgress {
+                        // El primer objetivo según el orden de la pantalla
+                        // del proyecto: el que se dejó más a mano.
+                        if let progress = project.firstProgress {
                             ProgressBar(
-                                fraction: progress,
+                                fraction: progress.fraction,
                                 color: StitchColors.dustyRose,
                                 height: 6
                             )
-                            .accessibilityLabel(
-                                "Progreso: \(Int((progress * 100).rounded())) %"
-                            )
+                            .accessibilityLabel("Progreso: \(progress.percent) %")
                         }
                     }
 
