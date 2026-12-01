@@ -596,8 +596,6 @@ struct CounterCard: View {
             .font(.system(size: 24, weight: .semibold, design: .rounded))
             .foregroundColor(StitchColors.text)
             .multilineTextAlignment(.center)
-            // Deja libre la esquina de la manija.
-            .padding(.horizontal, dragItem == nil ? 0 : 30)
             .accessibilityLabel("Nombre de \(defaultTitle.lowercased())")
 
             Text("\(value)")
@@ -633,6 +631,12 @@ struct CounterCard: View {
             }
 
             HStack(spacing: 10) {
+                // La manija va acá abajo y no en una esquina de arriba: ahí le
+                // robaba ancho al nombre y cortaba los largos.
+                if let dragItem {
+                    DragHandle(title: dragPreviewTitle, dragItem: dragItem)
+                }
+
                 // Solo "Reiniciar": el nombre ya está arriba, y con nombres
                 // largos el botón no entraba al lado de los otros.
                 Button(action: resetAction) {
@@ -670,12 +674,6 @@ struct CounterCard: View {
         .background(StitchColors.card)
         .cornerRadius(28)
         .shadow(color: StitchColors.shadow, radius: 12, x: 0, y: 6)
-        .overlay(alignment: .topLeading) {
-            if let dragItem {
-                DragHandle(title: dragPreviewTitle, dragItem: dragItem)
-                    .padding(6)
-            }
-        }
     }
 }
 
@@ -698,16 +696,21 @@ private struct SmallCardButton: View {
 }
 
 /// La manija de la tarjeta. Se arrastra desde acá y no desde toda la tarjeta
-/// para que dejar el dedo apoyado en el + no la levante sin querer.
+/// para que dejar el dedo apoyado en el + no la levante sin querer. Tiene el
+/// mismo fondo que los botones de al lado pero solo responde a mantener
+/// apretado.
 private struct DragHandle: View {
     let title: String
     let dragItem: () -> NSItemProvider
 
     var body: some View {
         Image(systemName: "line.3.horizontal")
-            .font(.system(size: 17, weight: .semibold))
+            .font(.system(size: 15, weight: .semibold))
             .foregroundColor(StitchColors.secondaryText)
-            .frame(width: 44, height: 44)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(StitchColors.background)
+            .cornerRadius(18)
             .contentShape(Rectangle())
             .onDrag(dragItem) {
                 Text(title)
