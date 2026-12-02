@@ -831,11 +831,15 @@ private struct CounterProgressChip: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("\(name) · \(progress.value) de \(progress.goal)")
-                    .font(.system(size: 14, weight: .medium, design: .rounded))
-                    .foregroundColor(StitchColors.secondaryText)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                // Si no entra entero (de costado van varias en fila), se cae
+                // el "47 de 120" antes que cortar el nombre por la mitad.
+                ViewThatFits(in: .horizontal) {
+                    Text("\(name) · \(progress.value) de \(progress.goal)")
+                    Text(name)
+                }
+                .font(.system(size: 14, weight: .medium, design: .rounded))
+                .foregroundColor(StitchColors.secondaryText)
+                .lineLimit(1)
 
                 Spacer(minLength: 6)
 
